@@ -1,0 +1,1 @@
+"""CampusHelpAI Streamlit frontend package."""

@@ -5,6 +5,5 @@ __pycache__/
 .pytest_cache/
 .streamlit/secrets.toml
 data/
-docs/
 logs/
 .DS_Store

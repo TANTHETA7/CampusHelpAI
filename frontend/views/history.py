@@ -1,4 +1,4 @@
-"""My Enquiries workspace view backed by GET /api/enquiries and GET /api/enquiry/{id}."""
+"""My Enquiries workspace view backed by GET /api/v1/enquiries and GET /api/v1/enquiries/{id}."""
 
 from __future__ import annotations
 
@@ -17,14 +17,18 @@ from frontend.components import (
 
 
 def render_history_view() -> None:
-    """Render the enquiry history & lookup workspace."""
+    """Render the tenant- and user-scoped enquiry archive view."""
+    user = st.session_state.get("auth_user") or {}
+    scope_note = (
+        "Showing enquiries submitted by your account."
+        if user.get("role") == "student"
+        else f"Showing organization enquiries for {user.get('organization_slug', 'your organization')}."
+    )
+
     render_page_header(
         kicker="Enquiry Archive",
         title="My Enquiries",
-        description=(
-            "Browse submitted enquiries returned by the backend API, filter by email or status, "
-            "and inspect full evidence, citations, and staff review decisions."
-        ),
+        description=f"{scope_note} Inspect full citations, retrieved policy chunks, agent execution steps, and staff authorization decisions.",
     )
 
     top_left, top_right = st.columns([4, 1])
@@ -32,16 +36,12 @@ def render_history_view() -> None:
         lookup_id = st.text_input(
             "Inspect by Enquiry ID",
             value=st.session_state.get("history_lookup_id", ""),
-            placeholder="Paste a full enquiry UUID to fetch via GET /api/enquiry/{id}",
+            placeholder="Paste full enquiry UUID",
             key="history_lookup_input",
         )
     with top_right:
         st.markdown("<div style='height:1.7rem;'></div>", unsafe_allow_html=True)
-        lookup_clicked = st.button(
-            "Fetch enquiry",
-            key="history_fetch_btn",
-            use_container_width=True,
-        )
+        lookup_clicked = st.button("Fetch enquiry", key="history_fetch_btn", use_container_width=True)
 
     if lookup_clicked:
         if not lookup_id.strip():
@@ -56,77 +56,42 @@ def render_history_view() -> None:
 
     st.divider()
 
-    ctrl1, ctrl2, ctrl3, ctrl4 = st.columns([2, 2, 1.5, 1])
+    ctrl1, ctrl2, ctrl3 = st.columns([2.5, 1.5, 1])
     with ctrl1:
         search_q = st.text_input(
-            "Search questions or ID",
-            placeholder="Filter by keyword or ID...",
+            "Search questions",
+            placeholder="Filter by keyword...",
             key="history_search_q",
         )
     with ctrl2:
-        email_filter = st.text_input(
-            "Filter by student email",
-            placeholder="e.g. student@example.edu",
-            key="history_email_filter",
-        )
-    with ctrl3:
         status_filter = st.selectbox(
             "Status",
-            options=["All statuses", "Pending / In review", "Approved", "Rejected"],
+            options=["All statuses", "pending_human_review", "eligible_for_auto_release", "approved", "rejected"],
             key="history_status_filter",
         )
-    with ctrl4:
+    with ctrl3:
         st.markdown("<div style='height:1.7rem;'></div>", unsafe_allow_html=True)
         if st.button("Refresh", key="history_refresh_btn", use_container_width=True):
             st.rerun()
 
-    records, err = list_enquiries()
+    status_arg = None if status_filter == "All statuses" else status_filter
+    records, err = list_enquiries(status_filter=status_arg, search=search_q.strip() or None)
     if err:
-        st.error(f"Could not load enquiries from backend: {err}")
+        st.error(f"Could not load enquiries: {err}")
         return
-
-    # Sort newest first when created_at exists
-    records = sorted(records, key=lambda r: r.get("created_at") or "", reverse=True)
-
-    filtered = []
-    q_low = (search_q or "").strip().lower()
-    e_low = (email_filter or "").strip().lower()
-
-    for rec in records:
-        if q_low:
-            hay = f"{rec.get('question', '')} {rec.get('enquiry_id', '')}".lower()
-            if q_low not in hay:
-                continue
-        if e_low and e_low not in (rec.get("student_email") or "").lower():
-            continue
-        st_val = rec.get("status", "")
-        if status_filter == "Pending / In review" and st_val in {"rejected", "approved_waiting_email", "email_sent"}:
-            continue
-        if status_filter == "Approved" and st_val not in {"approved_waiting_email", "email_sent"}:
-            continue
-        if status_filter == "Rejected" and st_val != "rejected":
-            continue
-        filtered.append(rec)
 
     if not records:
         render_empty_state(
-            "No enquiries recorded yet",
-            "Submit a question in Student Enquiries to see persisted enquiry records here.",
-        )
-        return
-
-    if not filtered:
-        render_empty_state(
-            "No matching enquiries",
-            "Try clearing your search, email, or status filter to view all enquiries.",
+            "No enquiries found",
+            "Submit an enquiry in Student Enquiries or adjust your status/search filter.",
         )
     else:
-        st.caption(f"Showing {len(filtered)} of {len(records)} recorded enquiries")
-        for rec in filtered:
-            eid = rec.get("enquiry_id", "")
+        st.caption(f"Showing {len(records)} enquiry record(s)")
+        for rec in records:
+            eid = str(rec.get("id", ""))
             question = rec.get("question", "Untitled enquiry")
             status = rec.get("status", "unknown")
-            requires_human = bool(rec.get("requires_human", False))
+            requires_human = bool(rec.get("requires_human_review", True))
             created_at = format_timestamp(rec.get("created_at"))
             email_addr = rec.get("student_email") or "—"
             label, variant = status_badge_meta(status, requires_human)
@@ -146,7 +111,7 @@ def render_history_view() -> None:
                             <span class="ch-mono">ID: {esc(eid[:8])}…</span>
                             <span>Submitted: {esc(created_at)}</span>
                             <span>Email: {esc(email_addr)}</span>
-                            <span>Raw status: {esc(status)}</span>
+                            <span>Category: {esc(rec.get("category", "general"))}</span>
                         </div>
                     </div>
                     """,
@@ -154,7 +119,7 @@ def render_history_view() -> None:
                 )
             with btn_col:
                 st.markdown("<div style='height:0.55rem;'></div>", unsafe_allow_html=True)
-                is_selected = (st.session_state.get("history_selected_record") or {}).get("enquiry_id") == eid
+                is_selected = str((st.session_state.get("history_selected_record") or {}).get("id", "")) == eid
                 if st.button(
                     "Selected" if is_selected else "Inspect",
                     key=f"history_inspect_{eid}",
@@ -174,11 +139,11 @@ def render_history_view() -> None:
         hdr_l, hdr_r = st.columns([4, 1])
         with hdr_l:
             st.markdown(
-                f'<div class="ch-section-title" style="margin-top:0;">Enquiry Detail · <span class="ch-mono">{esc(selected.get("enquiry_id", ""))}</span></div>',
+                f'<div class="ch-section-title" style="margin-top:0;">Enquiry Detail · <span class="ch-mono">{esc(selected.get("id", ""))}</span></div>',
                 unsafe_allow_html=True,
             )
         with hdr_r:
             if st.button("Close detail", key="history_close_detail", use_container_width=True):
                 st.session_state.pop("history_selected_record", None)
                 st.rerun()
-        render_enquiry_result(selected, show_question=True, key_prefix=f"hist_{selected.get('enquiry_id', 'x')}")
+        render_enquiry_result(selected, show_question=True, key_prefix=f"hist_{selected.get('id', 'x')}")

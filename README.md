@@ -1,114 +1,69 @@
-# CampusHelpAI — Frontend Workspace
+# CampusHelpAI — Full-Stack Multi-Agent University Helpdesk
 
-A Notion-inspired dark Streamlit workspace for **CampusHelpAI**, authored and maintained by **Tanmay** ([`TANTHETA7`](https://github.com/TANTHETA7)).
+An independently implemented, production-oriented AI university helpdesk platform built with **FastAPI**, **PostgreSQL + pgvector**, **SQLAlchemy 2.0**, **Alembic**, **Ollama** (`nomic-embed-text` + `llama3.1:8b`), a **6-agent orchestration pipeline**, and a **Notion-inspired dark Streamlit workspace**.
 
-> **Scope Note:** This repository contains **only the frontend UI layer** (`streamlit_app.py`, `.streamlit/config.toml`, and `frontend/`). Backend orchestration services, RAG pipelines, agent definitions, n8n workflows, and policy documents are **not included** and must be provided separately by an independently authorized backend deployment.
-
----
-
-## 1. Frontend Architecture
-
-```text
-CampusHelpAI/
-├── .streamlit/
-│   └── config.toml                # Streamlit dark theme defaults (#191919 / #202020)
-├── frontend/
-│   ├── __init__.py
-│   ├── api_client.py              # HTTP client & cached health checks (APP_API_URL, A2A_SPECIALIST_URL)
-│   ├── components.py              # Reusable badges, callouts, citations, RAG & A2A panels
-│   ├── styles.py                  # Notion-inspired dark theme CSS & responsive rules
-│   └── views/
-│       ├── __init__.py
-│       ├── student.py             # Student Enquiries form & result view
-│       ├── history.py             # My Enquiries archive & ID lookup
-│       ├── staff.py               # Staff Review Desk & IMAP receipt verification UI
-│       └── knowledge.py           # Optional local docs/ & citation browser
-├── .env.example                   # Frontend environment variable template
-├── .gitignore
-├── README.md
-├── requirements.txt               # Frontend-only dependencies (streamlit, requests, python-dotenv)
-└── streamlit_app.py               # Application shell, sidebar navigation & routing
-```
+Maintained at [`TANTHETA7/CampusHelpAI`](https://github.com/TANTHETA7/CampusHelpAI) by **Tanmay** (`kumartanmay344@gmail.com`).
 
 ---
 
-## 2. UI Views & Backend-Dependent Features
+## Key Capabilities
 
-All live data, AI inference, human-in-the-loop persistence, and email verification actions depend on an external backend API configured via `APP_API_URL` and `A2A_SPECIALIST_URL`:
-
-1. **Sidebar System Status** (`streamlit_app.py`, `frontend/api_client.py`)
-   - Checks `GET {APP_API_URL}/health` and the A2A specialist `/health` endpoint derived from `A2A_SPECIALIST_URL` (cached for 10 seconds with manual refresh).
-   - Displays `Offline` gracefully when no backend is connected.
-2. **Student Enquiries** (`frontend/views/student.py`)
-   - **Frontend-only:** Suggested policy topic chips, client-side question length & email validation, session-state persistence.
-   - **Backend-dependent:** Submitting an enquiry sends `POST {APP_API_URL}/api/enquiry` (`{"question", "student_email"}`) and renders the returned answer, confidence score, escalation reason, citations, retrieved RAG passages, and A2A specialist response.
-3. **My Enquiries** (`frontend/views/history.py`)
-   - **Backend-dependent:** Lists records from `GET {APP_API_URL}/api/enquiries` with client-side search/email/status filtering, and inspects individual records via `GET {APP_API_URL}/api/enquiry/{enquiry_id}`.
-4. **Staff Review Desk & Email Verification** (`frontend/views/staff.py`)
-   - **Frontend-only:** Two-step inline confirmation and session-state guards to prevent duplicate approval/rejection requests on Streamlit reruns.
-   - **Backend-dependent:** Loads queue counts and records from `GET {APP_API_URL}/api/enquiries`, submits decisions to `POST {APP_API_URL}/api/enquiry/{enquiry_id}/decision` (`{"decision", "staff_name", "staff_comment"}`), and verifies inbox delivery via `POST {APP_API_URL}/api/verify-email` (`{"enquiry_id"}`).
-5. **Knowledge & Evidence** (`frontend/views/knowledge.py`)
-   - Reads optional local `.md` / `.txt` policy files from a local `docs/` directory if present (none are bundled in this repository) and overlays retrieval/citation counts from `GET {APP_API_URL}/api/enquiries`.
-
----
-
-## 3. Expected Backend API Contract
-
-To connect this frontend to an independently authorized backend service, implement or expose the following JSON HTTP endpoints:
-
-| Method | Endpoint | Request / Purpose |
-|---|---|---|
-| `GET` | `/health` | Returns `{"status": "ok", ...}` on both `APP_API_URL` and A2A `/health` |
-| `POST` | `/api/enquiry` | `{"question": str, "student_email": str}` → returns enquiry record JSON |
-| `GET` | `/api/enquiries` | Returns list of enquiry record objects |
-| `GET` | `/api/enquiry/{enquiry_id}` | Returns a single enquiry record object |
-| `POST` | `/api/enquiry/{enquiry_id}/decision` | `{"decision": "approve" \| "reject", "staff_name": str, "staff_comment": str}` |
-| `POST` | `/api/verify-email` | `{"enquiry_id": str}` → returns `{"verified": bool, ...}` |
+- **Authentication, RBAC & Multi-Tenant Isolation**:
+  - Argon2id password hashing (`argon2-cffi`), short-lived HS256 JWT access tokens (`pyjwt`), SHA-256 hashed refresh token rotation, and role-based access control (`student`, `staff`, `admin`).
+  - Strict `organization_id` tenant isolation across users, documents, chunks, enquiries, review queues, and audit logs. Students can only view and submit their own enquiries.
+- **Independent Hybrid RAG Pipeline (`backend/rag/`)**:
+  - Parses and cleans Markdown and PDF (`pypdf`) policy documents into heading- and page-aware overlapping chunks.
+  - Generates `768`-dimensional embeddings via Ollama (`/api/embeddings`, `nomic-embed-text:latest`) and stores vectors in PostgreSQL (`pgvector`).
+  - Combines cosine vector similarity with normalized lexical keyword overlap, metadata filtering (`policy_domain`, `approval_status`), source citations, missing-evidence detection, and active-vs-draft/threshold conflict detection.
+- **6-Agent Typed Orchestration (`backend/agents/`)**:
+  - `EnquiryClassifierAgent` → `PolicyRetrievalSpecialist` → `EvidenceVerificationSpecialist` → `ConflictDetectionSpecialist` → `ResponseGenerationSpecialist` → `HumanReviewCoordinator`.
+  - Structured Pydantic v2 envelopes, bounded timeouts, retries, deterministic fallback behavior, and full step-level latency/provenance persistence (`agent_runs`, `agent_messages`).
+- **Human-in-the-Loop Approval & Auditability (`backend/services/review_service.py`)**:
+  - AI responses are always labeled as drafts (`official_decision: false`) until explicitly approved by `staff` or `admin`.
+  - Mandatory escalation for policy conflicts, missing evidence, uncertain outputs, draft policy sources, prompt-injection flags, or fallback execution.
+  - Duplicate-submission protection (`idempotency_key` + unique decision constraints), immutable `audit_events`, and configurable SMTP dispatch + IMAP inbox verification.
+- **Notion-Inspired Dark Frontend (`streamlit_app.py`, `frontend/`)**:
+  - Authenticated login/registration, **Student Enquiries**, **My Enquiries**, **Staff Review Desk**, and **Knowledge & Evidence**.
 
 ---
 
-## 4. Setup & Running Locally
+## Documentation Index
 
-### Prerequisites
-- Python 3.10–3.12
+- [Architecture Overview](docs/ARCHITECTURE.md)
+- [API Reference](docs/API_REFERENCE.md)
+- [Database Design](docs/DATABASE_DESIGN.md)
+- [Security Architecture](docs/SECURITY.md)
+- [Local Development Guide](docs/DEVELOPMENT.md)
+- [Deployment & Operations](docs/DEPLOYMENT.md)
+- [Testing & Evaluation](docs/TESTING.md)
+- [Implementation Plan (Phase 0)](docs/INDEPENDENT_IMPLEMENTATION_PLAN.md)
 
-### Installation (Windows PowerShell)
+---
 
-```powershell
+## Quick Start (Local Development)
+
+```bash
 git clone https://github.com/TANTHETA7/CampusHelpAI.git
 cd CampusHelpAI
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
+pip install -r requirements.txt -r requirements-dev.txt
 Copy-Item .env.example .env
-```
-
-### Installation (macOS / Linux)
-
-```bash
-git clone https://github.com/TANTHETA7/CampusHelpAI.git
-cd CampusHelpAI
-python3.11 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-cp .env.example .env
-```
-
-### Configure Backend URLs
-
-Edit `.env` to point to your authorized backend and A2A health endpoints:
-
-```env
-APP_API_URL=http://localhost:8000
-A2A_SPECIALIST_URL=http://localhost:8100/a2a
-```
-
-### Start the Frontend
-
-```bash
+# Set DATABASE_URL and a strong >= 32 character JWT_SECRET_KEY in .env
+alembic upgrade head
+python -m backend.cli --org-slug demo-university --org-name "Demo University" --admin-email admin@demo.edu --admin-password AdminPass123
+uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
 streamlit run streamlit_app.py
 ```
 
-Open the local URL printed by Streamlit (typically `http://localhost:8501`).
+---
+
+## Third-Party Dependencies & Licenses
+
+| Package | License | Role |
+|---|---|---|
+| `fastapi`, `pydantic`, `pydantic-settings`, `sqlalchemy`, `alembic`, `pgvector`, `pyjwt`, `argon2-cffi`, `pytest`, `ruff` | `MIT` | Web framework, validation, ORM/migrations, vector type, security, testing |
+| `uvicorn`, `httpx`, `pypdf`, `python-dotenv` | `BSD-3-Clause` | ASGI server, HTTP client, PDF extraction, env loading |
+| `streamlit`, `requests`, `python-multipart`, `pytest-asyncio`, `pip-audit` | `Apache-2.0` | Frontend UI, HTTP client, multipart uploads, async test runner, CVE audit |
+| `psycopg[binary]` | `LGPL-3.0-or-later` | PostgreSQL Python driver |
+| `email-validator` | `Unlicense` | Email validation for Pydantic `EmailStr` |
